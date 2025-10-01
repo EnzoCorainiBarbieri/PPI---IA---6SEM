@@ -1,0 +1,2 @@
+video,timestamp,fps,width,height,label,onset_frame,apex_frame,offset_frame,face_only
+src\data\microexp\videos\20251001-185830_micro.mp4,2025-10-01 18:58:38,60,1280,720,micro,12562553,12562583,12562649,0

@@ -1,9 +1,13 @@
-# realtime_all_in_one.py
-# tudo-em-um: treinar micro sorriso + realtime (ID + emocao + piscada + micromovimento)
-# dependencias: opencv-contrib-python, numpy, scikit-learn, joblib, fer (deepface opcional)
-# HUD em pt-BR sem acento.
+# realtime_all_in_one_v2.py (rev5)
+# All-in-one: train micro-smile + realtime (ID + emotion + blink + micro-movement)
+# New in rev5:
+#  - CSV logging when emotion changes (timestamp, id, emotion, prob, backend, blinks, micro_index).
+#  - Min probability threshold (--emo_min_prob).
+#  - Lightweight HUD and robust fallbacks.
+#  RODA O CODIGO COM:
+#  python scripts\realtime_all_in_one.py run --emotion_backend fer --display_width 1280 --log_csv logs\emotion_log.csv
 
-import argparse, os, urllib.request, time, math
+import argparse, urllib.request, time, csv
 from pathlib import Path
 from collections import deque
 
@@ -17,12 +21,22 @@ def _ensure(p: Path, url: str) -> Path:
         urllib.request.urlretrieve(url, str(p))
     return p
 
+# Haarcascade (cache em memoria)
+_face_cascade = None
+
 def _haar_xml() -> Path:
     return _ensure(
         Path("data/cascades/haarcascade_frontalface_default.xml"),
         "https://raw.githubusercontent.com/opencv/opencv/master/data/haarcascades/haarcascade_frontalface_default.xml"
     )
 
+def _get_face_cascade():
+    global _face_cascade
+    if _face_cascade is None:
+        _face_cascade = cv2.CascadeClassifier(str(_haar_xml()))
+    return _face_cascade
+
+# LBF (68 pts)
 def _lbf_yaml() -> Path:
     return _ensure(
         Path("data/facemark/lbfmodel.yaml"),
@@ -31,7 +45,7 @@ def _lbf_yaml() -> Path:
 
 # ================= detecao de face =================
 def detect_face(gray):
-    clf = cv2.CascadeClassifier(str(_haar_xml()))
+    clf = _get_face_cascade()
     faces = clf.detectMultiScale(gray, 1.1, 5, minSize=(80,80))
     if len(faces)==0: return None
     return max(faces, key=lambda b: b[2]*b[3])
@@ -39,7 +53,7 @@ def detect_face(gray):
 # ================= landmarks LBF (68 pts) =================
 def facemark_lbf():
     if not hasattr(cv2, "face") or not hasattr(cv2.face, "createFacemarkLBF"):
-        raise SystemExit("Instale opencv-contrib-python (cv2.face nao encontrado).")
+        raise SystemExit("Instale opencv-contrib-python (cv2.face nao encontrado). Ex.: pip install opencv-contrib-python==4.12.0.88")
     fm = cv2.face.createFacemarkLBF()
     fm.loadModel(str(_lbf_yaml()))
     return fm
@@ -67,55 +81,88 @@ def load_id_model(path_xml):
                 k,v = line.split("\t",1); names[int(k)] = v
     return recog, names
 
-# ================= emocao (preferir FER; deepface opcional) =================
+# ================= emocao =================
 _emoback = None
-def top_emotion(face_bgr):
+
+def _emo_from_dict(emo_dict):
+    if not emo_dict: return ("sem_face", 0.0)
+    labels, vals = zip(*emo_dict.items())
+    vals = np.maximum(np.array(vals, np.float32), 0)
+    p = vals/(vals.sum()+1e-8)
+    i = int(np.argmax(p))
+    return str(labels[i]), float(p[i])
+
+def top_emotion(face_bgr, backend="fer"):
+    """Retorna (label, prob[0..1], backend). Tenta FER; fallback DeepFace; 'off' desliga."""
     global _emoback
-    # tentar FER (nao precisa tensorflow)
-    try:
-        from fer import FER
-        det = getattr(top_emotion, "_fer", None)
-        if det is None:
-            det = FER(mtcnn=False); top_emotion._fer = det
-        top = det.top_emotion(face_bgr)
-        if top and isinstance(top, tuple):
-            _emoback = "fer"; return top[0], float(top[1])
-    except Exception:
-        pass
-    # fallback deepface (exige tf; so se instalado)
-    try:
-        from deepface import DeepFace
-        kw = dict(actions=['emotion'], enforce_detection=False, detector_backend='skip')
-        try: out = DeepFace.analyze(face_bgr, **kw)
-        except TypeError: out = DeepFace.analyze(face_bgr, prog_bar=False, **kw)
-        d = out[0] if isinstance(out, list) else out
-        emo = d.get("emotion", {})
-        if emo:
-            labels, vals = zip(*emo.items())
-            vals = np.maximum(np.array(vals, np.float32), 0); p = vals/(vals.sum()+1e-8)
-            i = int(np.argmax(p)); _emoback = "deepface"
-            return labels[i], float(p[i])
-    except Exception:
-        pass
-    return "...", 0.0
+    if backend == "off":
+        return "off", 0.0, "off"
+
+    # ROI minima
+    h, w = face_bgr.shape[:2]
+    if min(h,w) < 40:
+        return "face_pequena", 0.0, "none"
+
+    # FER
+    if backend in ("fer", None):
+        try:
+            from fer import FER
+            det = getattr(top_emotion, "_fer", None)
+            if det is None:
+                det = FER(mtcnn=False); top_emotion._fer = det
+            face_rgb = cv2.cvtColor(face_bgr, cv2.COLOR_BGR2RGB)
+            out = det.detect_emotions(face_rgb)  # lista de dicts
+            if out:
+                _emoback = "fer"
+                lbl, pr = _emo_from_dict(out[0].get("emotions", {}))
+                return lbl, pr, "fer"
+            # fallback dentro do FER
+            top = det.top_emotion(cv2.resize(face_rgb, (224,224)))
+            if top and isinstance(top, tuple) and top[0] is not None:
+                _emoback = "fer"
+                return str(top[0]), float(top[1] or 0.0), "fer"
+            return "sem_face", 0.0, "fer"
+        except Exception:
+            backend = "deepface"  # tenta deepface
+
+    if backend == "deepface":
+        try:
+            from deepface import DeepFace
+            face_rgb = cv2.cvtColor(face_bgr, cv2.COLOR_BGR2RGB)
+            kw = dict(actions=['emotion'], enforce_detection=False, detector_backend='skip')
+            try: out = DeepFace.analyze(face_rgb, **kw)
+            except TypeError: out = DeepFace.analyze(face_rgb, prog_bar=False, **kw)
+            d = out[0] if isinstance(out, list) else out
+            emo = d.get("emotion", {})
+            if emo:
+                _emoback = "deepface"
+                lbl, pr = _emo_from_dict(emo)
+                return lbl, pr, "deepface"
+            return "sem_face", 0.0, "deepface"
+        except Exception:
+            return "indisp", 0.0, "none"
+
+    return "indisp", 0.0, "none"
 
 # ================= piscada (EAR + histerese) =================
 EYE_R = [36, 37, 38, 39, 40, 41]
 EYE_L = [42, 43, 44, 45, 46, 47]
 
 def _dist(a,b): return float(np.hypot(a[0]-b[0], a[1]-b[1]))
+
 def ear_from6(pts):
     p1,p2,p3,p4,p5,p6 = pts
     num = _dist(p2,p6) + _dist(p3,p5)
     den = 2.0*_dist(p1,p4)
     return (num/den) if den>1e-6 else 0.0
+
 def ear_from_landmarks(lm):
     le = ear_from6(lm[EYE_L]); re = ear_from6(lm[EYE_R])
     return 0.5*(le+re), le, re
 
 class BlinkFSM:
-    def __init__(self, fps, min_ms=60, max_ms=600, refractory_ms=200,
-                 alpha_close=0.72, beta_open=0.85, bridge_frames=1,
+    def __init__(self, fps, min_ms=60, max_ms=600, refractory_ms=220,
+                 alpha_close=0.72, beta_open=0.88, bridge_frames=1,
                  thresh_fixed=0.0, min_face_w=100):
         self.fps = max(1,int(fps))
         self.min_f = max(1,int(self.fps*min_ms/1000.0))
@@ -134,7 +181,7 @@ class BlinkFSM:
         else:
             base = self.baseline if self.baseline is not None else 0.3
             thr_c = max(0.12, min(0.35, base*self.alpha))
-            thr_o = max(thr_c+0.02, min(0.45, base*self.beta))
+            thr_o = max(thr_c+0.03, min(0.50, base*self.beta))
         return thr_c, thr_o
 
     def update(self, ear, le, re, face_w):
@@ -162,8 +209,7 @@ class BlinkFSM:
             self.debug=dict(phase="closing", run=self.run, bridge=self.bridge)
         return thr_c,thr_o,blink_added
 
-# ================= micro sorriso (train + features) =================
-# indices iBUG 68:
+# ================= micro sorriso (features) =================
 EYE_L_OUT = 36
 EYE_R_OUT = 45
 MOUTH_L = 48; MOUTH_R = 54; LIP_UP = 51; LIP_DN = 57
@@ -195,11 +241,6 @@ def agg_window_feats(win, base):
     return Feat(float(np.mean(d_raise)), float(np.max(d_raise)),
                 float(np.max(d_width)), float(np.max(d_height)), float(slope))
 
-def draw_mouth(disp, lm):
-    for idx in [MOUTH_L, MOUTH_R, LIP_UP, LIP_DN]:
-        p = tuple(np.int32(lm[idx])); cv2.circle(disp, p, 2, (0,0,255), -1, cv2.LINE_AA)
-    cv2.polylines(disp, [np.int32(lm[48:60])], True, (0,255,255), 1, cv2.LINE_AA)
-
 # ================= UI helpers =================
 def put_txt(img, s, org, col=(255,255,255), scale=0.7, th=2):
     x,y = org
@@ -217,13 +258,61 @@ def _beep():
     except Exception:
         pass
 
+def _safe_imshow(win, img):
+    try:
+        cv2.imshow(win, img); return True
+    except Exception:
+        return False
+
+# ======== helpers de desenho dos olhos ========
+def draw_eye_state(disp, lm, le, re, thr_c):
+    li = np.int32(lm[EYE_L]); ri = np.int32(lm[EYE_R])
+    colL = (0,0,255) if (le is not None and thr_c is not None and le < thr_c) else (0,200,0)
+    colR = (0,0,255) if (re is not None and thr_c is not None and re < thr_c) else (0,200,0)
+    cv2.polylines(disp, [li], True, colL, 2, cv2.LINE_AA)
+    cv2.polylines(disp, [ri], True, colR, 2, cv2.LINE_AA)
+
+# ================= Tracker helper =================
+def _create_tracker():
+    tracker = None
+    try:
+        tracker = cv2.legacy.TrackerCSRT_create()
+    except Exception:
+        try:
+            tracker = cv2.TrackerCSRT_create()
+        except Exception:
+            pass
+    if tracker is None:
+        try:
+            tracker = cv2.legacy.TrackerKCF_create()
+        except Exception:
+            tracker = cv2.TrackerKCF_create()
+    return tracker
+
+# ================= CSV logging =================
+def _ensure_csv_header(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        with path.open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["timestamp","epoch_ms","id_name","emotion","prob","backend","blink_count","micro_index"])
+
+def log_emotion(csv_path: Path, id_name: str, lbl: str, prob: float, backend: str, blink_count: int, micro_idx: float):
+    _ensure_csv_header(csv_path)
+    ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+    epoch_ms = int(time.time()*1000)
+    with csv_path.open("a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow([ts, epoch_ms, id_name, lbl, f"{prob:.4f}", backend, blink_count, f"{micro_idx:.3f}"])
+
 # ================= comandos =================
 def cmd_train_smile(args):
     try:
         import joblib
         from sklearn.linear_model import LogisticRegression
+        from sklearn.preprocessing import RobustScaler
     except Exception:
-        raise SystemExit("Instale scikit-learn e joblib.")
+        raise SystemExit("Instale scikit-learn e joblib. Ex.: pip install scikit-learn joblib")
 
     cap = cv2.VideoCapture(args.cam, cv2.CAP_DSHOW)
     if not cap.isOpened(): cap = cv2.VideoCapture(args.cam)
@@ -233,7 +322,6 @@ def cmd_train_smile(args):
     cap.set(cv2.CAP_PROP_FPS, float(args.fps))
     fm = facemark_lbf()
 
-    # calibracao neutro 3s
     base_buf = deque(maxlen=60)
     t0=time.time()
     while time.time()-t0<3.0:
@@ -245,11 +333,13 @@ def cmd_train_smile(args):
         if face is not None:
             lm = landmarks_68(gray, face, fm)
             if lm is not None:
-                draw_mouth(disp, lm)
+                for p in lm.astype(int):
+                    cv2.circle(disp, (p[0],p[1]), 1, (0,0,255), -1, cv2.LINE_AA)
                 base_buf.append(compute_frame_measures(lm))
         put_txt(disp,"calibrando neutro...",(12,28),(0,255,255))
-        cv2.imshow("train micro sorriso", disp)
-        if (cv2.waitKey(1)&0xFF) in (27, ord('q'), ord('Q')): cap.release(); cv2.destroyAllWindows(); return
+        _safe_imshow("train micro sorriso", disp)
+        if (cv2.waitKey(1)&0xFF) in (27, ord('q'), ord('Q')):
+            cap.release(); cv2.destroyAllWindows(); return
 
     if not base_buf:
         cap.release(); cv2.destroyAllWindows()
@@ -268,13 +358,14 @@ def cmd_train_smile(args):
         if face is not None:
             lm = landmarks_68(gray, face, fm)
             if lm is not None:
-                draw_mouth(disp, lm)
+                for p in lm.astype(int):
+                    cv2.circle(disp, (p[0],p[1]), 1, (0,0,255), -1, cv2.LINE_AA)
                 hist.append(compute_frame_measures(lm))
         else:
             hist.clear()
         put_txt(disp, f"pos:{len(pos)}/{args.samples} neg:{len(neg)}", (12,28),(0,255,255))
         put_txt(disp, "S apice | N negativo | Q sair", (12,52),(200,200,200),0.6,1)
-        cv2.imshow("train micro sorriso", disp)
+        _safe_imshow("train micro sorriso", disp)
         k = cv2.waitKey(1)&0xFF
         if k in (27, ord('q'), ord('Q')): break
         if k in (ord('s'), ord('S')):
@@ -287,34 +378,38 @@ def cmd_train_smile(args):
                 if f is not None: neg.append(f.as_vec())
     cap.release(); cv2.destroyAllWindows()
 
-    # garantir negativos
     if pos and len(neg)<max(6,len(pos)//2):
         for _ in range(max(6,len(pos)//2)-len(neg)):
             neg.append(np.zeros_like(pos[0]))
     if not pos or not neg:
         raise SystemExit("Poucos exemplos. Refa ca o treino.")
 
+    from sklearn.preprocessing import RobustScaler
+    from sklearn.linear_model import LogisticRegression
+    import joblib
+
     X = np.vstack(pos+neg).astype(np.float32)
     y = np.array([1]*len(pos) + [0]*len(neg), np.int32)
+    scaler = RobustScaler().fit(X)
+    Xn = scaler.transform(X)
 
-    from sklearn.linear_model import LogisticRegression
     clf = LogisticRegression(max_iter=500, class_weight="balanced")
-    clf.fit(X,y)
+    clf.fit(Xn,y)
 
     out_dir = Path("models"); out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir/"micro_smile_lr.joblib"
-    import joblib; joblib.dump(dict(clf=clf, baseline=baseline, win=args.win), path)
+    joblib.dump(dict(clf=clf, baseline=baseline, win=args.win, scaler=scaler), path)
     print("Modelo salvo em:", path)
 
 def cmd_run(args):
     # carregar modelos opcionais
     recog = names = None
-    if args.id_model and Path(args.id_model).exists():
+    if (not args.no_id) and args.id_model and Path(args.id_model).exists():
         try: recog, names = load_id_model(args.id_model)
         except Exception as e: print("[WARN] modelo ID:", e)
 
     smile = None
-    if args.smile_model and Path(args.smile_model).exists():
+    if (not args.no_smile) and args.smile_model and Path(args.smile_model).exists():
         try:
             import joblib
             smile = joblib.load(args.smile_model)
@@ -335,11 +430,29 @@ def cmd_run(args):
                    alpha_close=args.alpha_close, beta_open=args.beta_open,
                    thresh_fixed=args.blink_thresh, min_face_w=100)
 
-    prev_gray=None; prev_lm=None
+    # Boot do EAR
+    ear_boot = deque(maxlen=int(fps*1.5))
+    booting = True
+
+    # Suavizacao EMA + mediana
+    ema_alpha = float(np.clip(args.ear_smooth, 0.0, 0.95))
+    ear_ema = le_ema = re_ema = None
+    ear_hist = deque(maxlen=5); le_hist = deque(maxlen=5); re_hist = deque(maxlen=5)
+
+    prev_lm=None
     micro_idx=0.0
-    mode="pontos"
-    prob_s=0.0; prob_s_smooth=None; smooth=True
-    hist = deque(maxlen=smile["win"] if isinstance(smile, dict) and "win" in smile else 9)
+    prob_s=0.0; prob_s_smooth=None; smooth=not args.no_smile
+
+    tracker = None
+    detect_interval = max(12, int(fps*0.5))
+    frame_i = 0
+
+    sustain = 0  # debounce visual
+
+    # ===== CSV log state =====
+    csv_path = Path(args.log_csv) if args.log_csv else Path("logs/emotion_log.csv")
+    last_logged_label = None
+    last_log_time_ms = 0
 
     while True:
         ok, frame = cap.read()
@@ -347,116 +460,155 @@ def cmd_run(args):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         disp = frame.copy()
 
-        emo_lbl, emo_p = "...", 0.0       # evita UnboundLocalError
+        emo_lbl, emo_p, emo_back = "...", 0.0, "none"
         name_txt = "desconhecido"
+        id_label = "desconhecido"
         ear = le = re = None
         thr_c = thr_o = None
 
-        face = detect_face(gray)
-        name_txt = "desconhecido"
-        ear = le = re = None
-        thr_c = thr_o = None
+        # ===== tracking + detecao periodica =====
+        frame_i += 1
+        face = None
 
+        if tracker is not None:
+            ok_track, bbox = tracker.update(frame)
+            if ok_track:
+                x,y,w,h = map(int, bbox)
+                face = (x,y,w,h)
+            else:
+                tracker = None
+
+        if face is None or (frame_i % detect_interval == 0):
+            face_det = detect_face(gray)
+            if face_det is not None:
+                x,y,w,h = face_det
+                tracker = _create_tracker()
+                if tracker is not None:
+                    tracker.init(frame, tuple(map(float, (x,y,w,h))))
+                face = face_det
+
+        # ===== pipeline =====
         if face is not None:
             x,y,w,h = face
             cv2.rectangle(disp,(x,y),(x+w,y+h),(0,255,255),2,cv2.LINE_AA)
 
             lm = landmarks_68(gray, face, fm)
             if lm is not None:
-                # desenhar pontos basicos
+                # pontos
                 for p in lm.astype(int):
                     cv2.circle(disp, (p[0],p[1]), 1, (0,0,255), -1, cv2.LINE_AA)
 
-                # ID (se houver)
-                if recog is not None:
-                    face_id = cv2.resize(gray[y:y+h, x:x+w], (160,160), interpolation=cv2.INTER_AREA)
-                    pid, conf = recog.predict(face_id)
-                    if conf < args.id_threshold and names and pid in names:
-                        name_txt = f"{names[pid]} (conf={conf:.1f})"
-                    else:
-                        name_txt = f"desconhecido (conf={conf:.1f})"
+                # ID
+                if (not args.no_id) and (recog is not None):
+                    try:
+                        face_id = cv2.resize(gray[y:y+h, x:x+w], (160,160), interpolation=cv2.INTER_AREA)
+                        pid, conf = recog.predict(face_id)
+                        if conf < args.id_threshold and names and pid in names:
+                            id_label = names[pid]
+                            name_txt = f"{id_label} (conf={conf:.1f})"
+                        else:
+                            name_txt = f"desconhecido (conf={conf:.1f})"
+                    except Exception:
+                        name_txt = "desconhecido"
 
-                # emocao
-                emo_lbl, emo_p = top_emotion(cv2.resize(frame[y:y+h,x:x+w], (224,224)))
-                # piscada
-                ear, le, re = ear_from_landmarks(lm)
-                thr_c, thr_o, added = fsm.update(ear, le, re, w)
-                if added and args.beep: _beep()
+                # Emocao
+                if not args.no_emotion:
+                    roi_emo = frame[y:y+h,x:x+w]
+                    emo_lbl, emo_p, emo_back = top_emotion(roi_emo, backend=args.emotion_backend)
+                    put_txt(disp, f"{emo_lbl} {emo_p:.2f}", (x+4, max(18,y-6)), (0,255,180))
 
-                # micromovimento (setas ou mapa)
-                if prev_lm is not None and prev_lm.shape==lm.shape:
-                    diff = lm - prev_lm
-                    mag = np.linalg.norm(diff, axis=1)
-                    if mode=="pontos":
-                        for (p,d,m) in zip(lm.astype(int), diff, mag):
-                            p0=(int(p[0]-d[0]), int(p[1]-d[1])); p1=(int(p[0]),int(p[1]))
-                            col=(0,0,255) if m>0.8 else (60,200,60)
-                            cv2.arrowedLine(disp,p0,p1,col,1,cv2.LINE_AA,tipLength=0.3)
-                    else:
-                        roi0 = prev_gray[y:y+h, x:x+w]; roi1 = gray[y:y+h, x:x+w]
-                        if roi0.shape==roi1.shape and roi0.size>0:
-                            flow = cv2.calcOpticalFlowFarneback(roi0, roi1, None, 0.5,3,21,3,5,1.2,0)
-                            mag_d,_ = cv2.cartToPolar(flow[...,0], flow[...,1])
-                            m_norm = np.clip(mag_d/3.0, 0, 1)
-                            heat = cv2.applyColorMap((m_norm*255).astype(np.uint8), cv2.COLORMAP_JET)
-                            disp[y:y+h, x:x+w] = cv2.addWeighted(disp[y:y+h, x:x+w], 0.6, heat, 0.4, 0)
-                    mi = float(mag.mean()) if 'mag' in locals() and mag.size else 0.0
-                    micro_idx = 0.9*micro_idx + 0.1*min(mi/3.0, 1.0)
-                prev_lm = lm.copy()
+                # Piscada
+                if not args.no_blink:
+                    ear, le, re = ear_from_landmarks(lm)
+                    # EMA
+                    ear_ema = ear if ear_ema is None else (ema_alpha*ear_ema + (1-ema_alpha)*ear)
+                    le_ema  = le  if le_ema  is None else (ema_alpha*le_ema  + (1-ema_alpha)*le)
+                    re_ema  = re  if re_ema  is None else (ema_alpha*re_ema  + (1-ema_alpha)*re)
+                    # Mediana curta
+                    ear_hist.append(ear_ema); le_hist.append(le_ema); re_hist.append(re_ema)
+                    ear_use = float(np.median(ear_hist))
+                    le_use  = float(np.median(le_hist))
+                    re_use  = float(np.median(re_hist))
+                    # boot baseline
+                    if booting and ear_use is not None:
+                        ear_boot.append(ear_use)
+                        if len(ear_boot) == ear_boot.maxlen:
+                            fsm.baseline = float(np.median(ear_boot))
+                            booting = False
+                    thr_c, thr_o, added = fsm.update(ear_use, le_use, re_use, w)
+                    if added and args.beep: _beep()
+                    draw_eye_state(disp, lm, le_use, re_use, thr_c)
 
-                # micro sorriso (probabilidade)
-                if isinstance(smile, dict) and "clf" in smile and "baseline" in smile:
+                # micro-smile prob (se tiver modelo)
+                if (not args.no_smile) and isinstance(smile, dict) and "clf" in smile and "baseline" in smile:
+                    if 'hist' not in locals():
+                        hist = deque(maxlen=smile.get("win",9))
                     hist.append(compute_frame_measures(lm))
                     if len(hist)>=max(5, (smile.get("win",9)//2)):
                         f = agg_window_feats(list(hist), smile["baseline"])
                         if f is not None:
-                            from sklearn.linear_model import LogisticRegression  # apenas para type hints
-                            clf = smile["clf"]
-                            prob_s = float(clf.predict_proba(f.as_vec().reshape(1,-1))[0,1])
+                            fvec = f.as_vec().reshape(1,-1)
+                            if "scaler" in smile and smile["scaler"] is not None:
+                                fvec = smile["scaler"].transform(fvec)
+                            prob_s = float(smile["clf"].predict_proba(fvec)[0,1])
                 else:
                     prob_s = 0.0
-            else:
-                prev_lm=None
+
+                # micro-index
+                if prev_lm is not None and prev_lm.shape==lm.shape:
+                    diff = lm - prev_lm
+                    mag = np.linalg.norm(diff, axis=1)
+                    mi = float(np.median(mag)) if mag.size else 0.0
+                    micro_idx = 0.9*micro_idx + 0.1*min(mi/3.0, 1.0)
+                prev_lm = lm.copy()
         else:
             prev_lm=None
             micro_idx=0.95*micro_idx
 
-        prev_gray = gray.copy()
+        # smoothing opcional da prob do micro-smile
+        prob_s_smooth = prob_s if (not args.no_smile) else (prob_s if 'prob_s_smooth' not in locals() else (0.85*prob_s_smooth + 0.15*prob_s))
 
-        # smoothing de probabilidade de micro sorriso (visual mais estavel)
-        if smooth:
-            prob_s_smooth = prob_s if prob_s_smooth is None else (0.85*prob_s_smooth + 0.15*prob_s)
-            pshow = prob_s_smooth
-        else:
-            pshow = prob_s
+        # ===== CSV logging on emotion change =====
+        now_ms = int(time.time()*1000)
+        if (not args.no_emotion) and emo_lbl not in ("indisp","sem_face","off","...") and emo_p >= args.emo_min_prob:
+            if emo_lbl != last_logged_label or (now_ms - last_log_time_ms) > 5000:
+                try:
+                    log_emotion(csv_path, id_label, emo_lbl, emo_p, emo_back, fsm.count, micro_idx)
+                    last_logged_label = emo_lbl
+                    last_log_time_ms = now_ms
+                except Exception as e:
+                    print("[WARN] CSV log:", e)
 
         # HUD
         put_txt(disp, f"ID: {name_txt}", (12,28), (0,255,255))
-        put_txt(disp, f"Emocao: {emo_lbl} ({emo_p:.2f})", (12,48), (0,200,255))
-        if ear is not None:
-            put_txt(disp, f"EAR:{ear:.3f} close:{(thr_c or 0):.3f} open:{(thr_o or 0):.3f}  Blinks:{fsm.count}", (12,68))
-        put_txt(disp, "Micro-indice: media do deslocamento de pontos (0-1)", (12,88))
+        put_txt(disp, f"Emocao: {emo_lbl} ({emo_p:.2f}) [{emo_back}]", (12,48), (0,200,255))
+        if (not args.no_blink) and (ear_ema is not None):
+            put_txt(disp, f"EAR~:{ear_ema:.3f} close:{(thr_c or 0):.3f} open:{(thr_o or 0):.3f}  Blinks:{fsm.count}", (12,68))
+        put_txt(disp, "Micro-indice (0-1)", (12,88))
         bar(disp, micro_idx, (12,106), 260, 10)
-        put_txt(disp, f"prob_micro_sorriso: {pshow:.2f}", (12,130), (0,255,180))
-        if pshow>0.6:
+        if not args.no_smile:
+            put_txt(disp, f"prob_micro_sorriso: {prob_s_smooth:.2f}", (12,130), (0,255,180))
+
+        # destaque se micro-smile alto
+        if (not args.no_smile) and prob_s_smooth>0.6:
             cv2.rectangle(disp,(8,8),(disp.shape[1]-8,disp.shape[0]-8),(0,200,0),2,cv2.LINE_AA)
 
-        put_txt(disp, "Teclas: Q sair | T pontos/mapa | B beep | D debug", (12,152), (200,200,200), 0.6, 1)
+        put_txt(disp, "Teclas: Q sair | B beep | D debug", (12,152), (200,200,200), 0.6, 1)
 
         if args.display_width and disp.shape[1] != args.display_width:
             s = args.display_width / float(disp.shape[1])
             disp = cv2.resize(disp, (args.display_width, int(disp.shape[0]*s)), interpolation=cv2.INTER_NEAREST)
 
-        # borda quando olho abaixo de limiar (feedback de piscada)
-        if ear is not None and thr_c is not None and (le<thr_c and re<thr_c):
+        # feedback global olho fechado
+        if (not args.no_blink) and (le is not None) and (re is not None) and (thr_c is not None) and (le<thr_c and re<thr_c):
             cv2.rectangle(disp,(6,6),(disp.shape[1]-6,disp.shape[0]-6),(0,0,255),2,cv2.LINE_AA)
 
-        cv2.imshow("realtime all-in-one", disp)
-        k = cv2.waitKey(1)&0xFF
+        _safe_imshow("realtime all-in-one", disp)
+        k = cv2.waitKey(max(1, int(1000/args.fps)))&0xFF
         if k in (27, ord('q'), ord('Q')): break
-        elif k in (ord('t'), ord('T')): mode = "mapa" if mode=="pontos" else "pontos"
         elif k in (ord('b'), ord('B')): args.beep = not args.beep
-        elif k in (ord('d'), ord('D')): print("debug:", fsm.debug)
+        elif k in (ord('d'), ord('D')): 
+            print("debug:", {"blink": fsm.debug})
 
     cap.release(); cv2.destroyAllWindows()
 
@@ -483,15 +635,25 @@ def main():
     ap_run.add_argument("--id_model", type=str, default="models/id_lbph.xml")
     ap_run.add_argument("--id_threshold", type=float, default=80.0)
     ap_run.add_argument("--smile_model", type=str, default="models/micro_smile_lr.joblib")
+    # flags
+    ap_run.add_argument("--no_emotion", action="store_true")
+    ap_run.add_argument("--emotion_backend", choices=["fer","deepface","off"], default="fer")
+    ap_run.add_argument("--no_id", action="store_true")
+    ap_run.add_argument("--no_blink", action="store_true")
+    ap_run.add_argument("--no_smile", action="store_true")
     # piscada params
     ap_run.add_argument("--min_ms", type=int, default=60)
     ap_run.add_argument("--max_ms", type=int, default=600)
-    ap_run.add_argument("--refractory_ms", type=int, default=200)
+    ap_run.add_argument("--refractory_ms", type=int, default=220)
     ap_run.add_argument("--bridge_frames", type=int, default=1)
     ap_run.add_argument("--alpha_close", type=float, default=0.72)
-    ap_run.add_argument("--beta_open", type=float, default=0.85)
+    ap_run.add_argument("--beta_open", type=float, default=0.88)
     ap_run.add_argument("--blink_thresh", type=float, default=0.0, help=">0 para fixo; 0 = adaptativo")
+    ap_run.add_argument("--ear_smooth", type=float, default=0.7, help="EMA do EAR (0..0.95)")
     ap_run.add_argument("--beep", action="store_true")
+    # CSV log
+    ap_run.add_argument("--log_csv", type=str, default="logs/emotion_log.csv", help="arquivo CSV de log")
+    ap_run.add_argument("--emo_min_prob", type=float, default=0.45, help="limiar minimo p/ registrar mudanca")
     ap_run.set_defaults(func=cmd_run)
 
     args = ap.parse_args()

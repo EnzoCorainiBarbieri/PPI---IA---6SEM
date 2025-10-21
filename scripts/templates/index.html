@@ -79,6 +79,93 @@
                         </div>
                     </div>
                 </div>
+
+                <!-- Emotion Logs Section -->
+                <div class="logs-panel">
+                    <div class="logs-card">
+                        <div class="logs-header">
+                            <h3>
+                                <i class="fas fa-chart-bar"></i>
+                                Logs de Emoções
+                            </h3>
+                            <div class="logs-stats">
+                                <span class="stat-badge">
+                                    <i class="fas fa-database"></i>
+                                    Total: {{ stats.total_detections if stats else 0 }}
+                                </span>
+                                <span class="stat-badge">
+                                    <i class="fas fa-user"></i>
+                                    Usuários: {{ stats.unique_users if stats else 0 }}
+                                </span>
+                            </div>
+                        </div>
+                        
+                        <div class="logs-content">
+                            <div class="logs-table-container">
+                                <table class="logs-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Tempo</th>
+                                            <th>Usuário</th>
+                                            <th>Emoção</th>
+                                            <th>Probabilidade</th>
+                                            <th>Micro-índice</th>
+                                            <th>Piscadas</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="logs-table-body">
+                                        {% if recent_logs %}
+                                            {% for log in recent_logs %}
+                                            <tr class="log-row" data-prob="{{ (log.prob * 100)|round|int }}">
+                                                <td class="log-time">
+                                                    {{ log.time_display if log.time_display else log.timestamp.split('T')[1].split('.')[0] if log.timestamp else 'N/A' }}
+                                                </td>
+                                                <td class="log-user">{{ log.id_name }}</td>
+                                                <td class="log-emotion">
+                                                    <span class="emotion-badge emotion-{{ log.emotion }}">
+                                                        <i class="fas 
+                                                            {% if log.emotion == 'happy' %}fa-smile
+                                                            {% elif log.emotion == 'sad' %}fa-frown
+                                                            {% elif log.emotion == 'angry' %}fa-angry
+                                                            {% elif log.emotion == 'surprise' %}fa-surprise
+                                                            {% elif log.emotion == 'fear' %}fa-flushed
+                                                            {% else %}fa-meh{% endif %}">
+                                                        </i>
+                                                        {{ log.emotion }}
+                                                    </span>
+                                                </td>
+                                                <td class="log-probability">
+                                                    <div class="probability-bar">
+                                                        <div class="probability-fill"></div>
+                                                        <span class="probability-text">{{ "%.1f"|format(log.prob * 100) if log.prob else '0.0' }}%</span>
+                                                    </div>
+                                                </td>
+                                                <td class="log-microindex">{{ "%.3f"|format(log.micro_index) if log.micro_index else '0.000' }}</td>
+                                                <td class="log-blinks">{{ log.blink_count if log.blink_count else '0' }}</td>
+                                            </tr>
+                                            {% endfor %}
+                                        {% else %}
+                                            <tr>
+                                                <td colspan="6" class="no-logs">Nenhum log encontrado</td>
+                                            </tr>
+                                        {% endif %}
+                                    </tbody>
+                                </table>
+                            </div>
+                            
+                            <div class="logs-controls">
+                                <button class="btn btn-outline" id="refresh-logs">
+                                    <i class="fas fa-sync-alt"></i>
+                                    Atualizar Logs
+                                </button>
+                                <button class="btn btn-outline" id="view-all-logs">
+                                    <i class="fas fa-list"></i>
+                                    Ver Todos
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </section>
 
             <!-- Analytics Sidebar -->
@@ -129,6 +216,36 @@
                     </div>
                 </div>
 
+                <!-- Emotion Statistics -->
+                <div class="stats-card">
+                    <h3><i class="fas fa-chart-pie"></i> Estatísticas de Emoções</h3>
+                    <div class="stats-content">
+                        {% if stats %}
+                        <div class="stat-item">
+                            <span class="stat-label">Total de Detecções:</span>
+                            <span class="stat-value">{{ stats.total_detections }}</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Emoção Mais Comum:</span>
+                            <span class="stat-value">{{ stats.most_common_emotion }}</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Probabilidade Média:</span>
+                            <span class="stat-value">{{ "%.1f"|format(stats.avg_probability * 100) }}%</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Usuários Únicos:</span>
+                            <span class="stat-value">{{ stats.unique_users }}</span>
+                        </div>
+                        {% else %}
+                        <div class="no-stats">
+                            <i class="fas fa-chart-bar"></i>
+                            <span>Nenhuma estatística disponível</span>
+                        </div>
+                        {% endif %}
+                    </div>
+                </div>
+
                 <!-- Technical Details -->
                 <div class="tech-card">
                     <h3><i class="fas fa-cogs"></i> Detalhes Técnicos</h3>
@@ -155,29 +272,6 @@
                         </div>
                     </div>
                 </div>
-
-                <!-- Instructions -->
-                <div class="instructions-card">
-                    <h3><i class="fas fa-list-alt"></i> Instruções</h3>
-                    <ul class="instructions-list">
-                        <li>
-                            <i class="fas fa-check-circle"></i>
-                            <span>Posicione-se frente à câmera</span>
-                        </li>
-                        <li>
-                            <i class="fas fa-check-circle"></i>
-                            <span>Mantenha o rosto visível</span>
-                        </li>
-                        <li>
-                            <i class="fas fa-check-circle"></i>
-                            <span>Boa iluminação no ambiente</span>
-                        </li>
-                        <li>
-                            <i class="fas fa-check-circle"></i>
-                            <span>Sistema detecta automaticamente</span>
-                        </li>
-                    </ul>
-                </div>
             </aside>
         </main>
 
@@ -190,6 +284,7 @@
                     <span>Flask</span>
                     <span>LBPH</span>
                     <span>FER</span>
+                    <span>Logs CSV</span>
                 </div>
             </div>
         </footer>

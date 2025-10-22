@@ -28,61 +28,48 @@ class RealtimeProcessor:
         self.fm = None
         self.fsm = None
         
-        # Flags para controle de carregamento
         self.models_loaded = False
         self.models_loading = False
         
-        # Variáveis para tracking
         self.prev_lm = None
         self.micro_idx = 0.0
         self.blink_count = 0
         self.ear_ema = None
         
-        # Inicializar função de emoção
         self.top_emotion = self._simple_emotion_detection
         
-        # Iniciar câmera imediatamente
         self.start_camera()
         
-        # Carregar modelos em segundo plano
         self.load_models_async()
         
     def start_camera(self):
-        """Inicia apenas a câmera primeiro"""
         try:
             self.cap = cv2.VideoCapture(0)
             if not self.cap.isOpened():
                 self.cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
             if not self.cap.isOpened():
-                print("Erro: Não foi possível abrir a câmera")
                 return False
                 
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
             self.cap.set(cv2.CAP_PROP_FPS, 30)
             
-            print("Câmera iniciada com sucesso!")
             return True
             
         except Exception as e:
-            print(f"Erro ao iniciar câmera: {e}")
             return False
 
     def _simple_emotion_detection(self, face_roi):
         """Detecção simples de emoções baseada em características faciais"""
         try:
-            # Análise básica baseada em formato do rosto
             height, width = face_roi.shape
             if height == 0 or width == 0:
                 return "neutral", 0.5, "simple"
             
-            # Calcular brilho médio (simulação de sorriso)
             brightness = np.mean(face_roi)
             
-            # Calcular contraste (simulação de expressividade)
             contrast = np.std(face_roi)
             
-            # Simular emoções baseadas em características
             if brightness > 150 and contrast > 50:
                 return "happy", 0.7, "simple"
             elif brightness < 100 and contrast < 30:
@@ -107,20 +94,13 @@ class RealtimeProcessor:
         
         def load_models():
             try:
-                # 1. Primeiro carrega modelo ID (mais rápido)
                 self._load_id_model()
-                
-                # 2. Depois importa funções básicas
                 self._import_realtime_functions()
-                
                 self.models_loaded = True
-                print("✅ Modelos básicos carregados!")
                 
             except Exception as e:
-                print(f"❌ Erro ao carregar modelos: {e}")
                 self.models_loaded = False
         
-        # Executar em thread separada
         thread = threading.Thread(target=load_models)
         thread.daemon = True
         thread.start()
@@ -155,7 +135,6 @@ class RealtimeProcessor:
             
             self.rt_module = rt
             
-            # Importar apenas funções básicas
             self.detect_face = rt.detect_face
             self.facemark_lbf = rt.facemark_lbf
             self.landmarks_68 = rt.landmarks_68
@@ -163,7 +142,6 @@ class RealtimeProcessor:
             self.put_txt = rt.put_txt
             self.bar = rt.bar
             
-            # Inicializar facemark
             self.fm = self.facemark_lbf() if hasattr(self, 'facemark_lbf') else None
             
             try:
@@ -172,21 +150,16 @@ class RealtimeProcessor:
             except:
                 print("BlinkFSM não disponível")
             
-            # Tentar usar função de emoção do módulo, se disponível
             if hasattr(rt, 'top_emotion'):
                 self.top_emotion = rt.top_emotion
-                print("Usando função de emoção do módulo realtime_all_in_one")
             else:
                 print("Usando função de emoção simplificada")
             
-            print("Funções básicas importadas!")
             
         except Exception as e:
-            print(f"Erro ao importar funções: {e}")
             self._setup_fallback_functions()
 
     def _setup_fallback_functions(self):
-        """Setup de funções fallback"""
         def fallback_detect_face(gray):
             face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
             faces = face_cascade.detectMultiScale(gray, 1.1, 4)
@@ -206,10 +179,8 @@ class RealtimeProcessor:
         self.detect_face = fallback_detect_face
         self.put_txt = fallback_put_txt
         self.bar = fallback_bar
-        # top_emotion já está definido no __init__
 
     def start_processing(self):
-        """Inicia o processamento dos frames"""
         if self.running:
             return True
             
@@ -222,11 +193,9 @@ class RealtimeProcessor:
             return True
             
         except Exception as e:
-            print(f"Erro ao iniciar processamento: {e}")
             return False
 
     def _process_frames(self):
-        """Processa os frames"""
         frame_count = 0
         
         while self.running:
@@ -242,18 +211,15 @@ class RealtimeProcessor:
                     time.sleep(0.033)
                     
             except Exception as e:
-                print(f"Erro no processamento: {e}")
                 time.sleep(0.1)
 
     def _process_frame_simple(self, frame, frame_count):
-        """Processa o frame de forma simplificada"""
         try:
             disp = frame.copy()
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             
             face = self.detect_face(gray)
             
-            # INICIALIZAR EMOÇÕES
             emo_lbl, emo_p, emo_back = "neutral", 0.5, "none"
             name_txt = "desconhecido"
             ear = le = re = None
@@ -262,17 +228,14 @@ class RealtimeProcessor:
                 x, y, w, h = face
                 cv2.rectangle(disp, (x, y), (x+w, y+h), (0, 255, 255), 2, cv2.LINE_AA)
                 
-                # DETECÇÃO DE EMOÇÕES - CORREÇÃO AQUI
                 try:
                     face_roi = gray[y:y+h, x:x+w]
                     emo_lbl, emo_p, emo_back = self.top_emotion(face_roi)
                     
-                    # SALVAR LOG DA EMOÇÃO DETECTADA (apenas a cada 30 frames para não sobrecarregar)
                     if frame_count % 30 == 0:
                         save_emotion_log(emo_lbl, emo_p, name_txt, self.micro_idx, self.blink_count)
                         
                 except Exception as e:
-                    print(f"Erro na detecção de emoções: {e}")
                     emo_lbl, emo_p, emo_back = "neutral", 0.5, "error"
                 
                 if self.id_model is not None:
@@ -315,7 +278,6 @@ class RealtimeProcessor:
                     except Exception as e:
                         pass
             
-            # Textos informativos - AGORA COM EMOÇÕES REAIS
             self.put_txt(disp, f"ID: {name_txt}", (12, 28), (0, 255, 255))
             self.put_txt(disp, f"Emocao: {emo_lbl} ({emo_p:.2f})", (12, 48), (0, 200, 255))
             
@@ -330,11 +292,9 @@ class RealtimeProcessor:
             return disp
             
         except Exception as e:
-            print(f"Erro no processamento do frame: {e}")
             return frame
 
     def get_frame(self):
-        """Retorna o frame processado como JPEG"""
         with self.lock:
             if self.processed_frame is not None:
                 try:
@@ -346,7 +306,6 @@ class RealtimeProcessor:
             return self._get_fallback_frame()
 
     def _get_fallback_frame(self):
-        """Frame de fallback"""
         try:
             frame = np.zeros((480, 640, 3), dtype=np.uint8)
             
@@ -363,23 +322,16 @@ class RealtimeProcessor:
             return None
 
     def stop(self):
-        """Para o processamento"""
         self.running = False
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=2.0)
         if self.cap:
             self.cap.release()
 
-# Função para salvar logs de emoções
 def save_emotion_log(emotion, probability, user_id="desconhecido", micro_index=0.0, blink_count=0):
-    """Salva o log de emoções no CSV"""
     try:
         log_path = Path(r"C:\Users\vitor\Downloads\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\logs\emotion_log.csv")
-        
-        # Criar diretório se não existir
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        # Dados do log
         log_data = {
             'timestamp': datetime.now().isoformat(),
             'id_name': user_id,
@@ -388,10 +340,8 @@ def save_emotion_log(emotion, probability, user_id="desconhecido", micro_index=0
             'micro_index': micro_index,
             'blink_count': blink_count
         }
-        
-        # Salvar no CSV
         df = pd.DataFrame([log_data])
-        
+
         if log_path.exists():
             df.to_csv(log_path, mode='a', header=False, index=False)
         else:
@@ -402,40 +352,26 @@ def save_emotion_log(emotion, probability, user_id="desconhecido", micro_index=0
     except Exception as e:
         print(f"Erro ao salvar log: {e}")
 
-# Funções para os logs
 def load_emotion_logs():
-    """Carrega os logs de emoções do arquivo CSV"""
     try:
         log_path = Path(r"C:\Users\vitor\Downloads\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\logs\emotion_log.csv")
         if log_path.exists():
             df = pd.read_csv(log_path)
-            
-            # CORREÇÃO: Usar parser ISO8601 para timestamps
             df['timestamp'] = pd.to_datetime(df['timestamp'], format='ISO8601', errors='coerce')
-            
-            # Remover linhas com timestamp inválido
             df = df.dropna(subset=['timestamp'])
-            
             df['time_display'] = df['timestamp'].dt.strftime('%H:%M:%S')
-            
-            # Converter colunas numéricas
             df['prob'] = pd.to_numeric(df['prob'], errors='coerce')
             df['micro_index'] = pd.to_numeric(df['micro_index'], errors='coerce')
             df['blink_count'] = pd.to_numeric(df['blink_count'], errors='coerce')
-            
-            # Remover linhas com valores NaN
             df = df.dropna(subset=['prob', 'micro_index'])
             
             return df.to_dict('records')
         else:
-            print("Arquivo emotion_log.csv não encontrado")
             return []
     except Exception as e:
-        print(f"Erro ao carregar logs: {e}")
         return []
 
 def get_emotion_stats():
-    """Calcula estatísticas das emoções"""
     try:
         logs = load_emotion_logs()
         if not logs:
@@ -460,12 +396,9 @@ processor = RealtimeProcessor()
 def index():
     if not processor.running:
         processor.start_processing()
-    
-    # Carregar estatísticas para a página inicial
     stats = get_emotion_stats()
     recent_logs = load_emotion_logs()
     
-    # Pegar últimos 10 registros (mais recentes primeiro)
     if recent_logs:
         recent_logs = sorted(recent_logs, key=lambda x: x.get('timestamp', ''), reverse=True)[:10]
     
@@ -487,21 +420,17 @@ def video_feed():
 
 @app.route('/api/emotion_logs')
 def get_emotion_logs():
-    """API para obter logs de emoções"""
     logs = load_emotion_logs()
     return jsonify(logs)
 
 @app.route('/api/emotion_stats')
 def get_emotion_stats_api():
-    """API para obter estatísticas"""
     stats = get_emotion_stats()
     return jsonify(stats)
 
 @app.route('/api/recent_logs')
 def get_recent_logs():
-    """API para obter logs recentes"""
     logs = load_emotion_logs()
-    # Ordenar por timestamp (mais recentes primeiro) e pegar últimos 20
     if logs:
         logs = sorted(logs, key=lambda x: x.get('timestamp', ''), reverse=True)[:20]
     return jsonify(logs)

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Emotion Detection System</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=1.0">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 <body>
@@ -112,9 +112,15 @@
                                     <tbody id="logs-table-body">
                                         {% if recent_logs %}
                                             {% for log in recent_logs %}
-                                            <tr class="log-row" data-prob="{{ (log.prob * 100)|round|int }}">
+                                            <tr class="log-row" data-prob="{% if log.prob %}{{ log.prob * 100 }}{% else %}0{% endif %}">
                                                 <td class="log-time">
-                                                    {{ log.time_display if log.time_display else log.timestamp.split('T')[1].split('.')[0] if log.timestamp else 'N/A' }}
+                                                    {% if log.time_display %}
+                                                        {{ log.time_display }}
+                                                    {% elif log.timestamp %}
+                                                        {{ log.timestamp.split('T')[1].split('.')[0] }}
+                                                    {% else %}
+                                                        N/A
+                                                    {% endif %}
                                                 </td>
                                                 <td class="log-user">{{ log.id_name }}</td>
                                                 <td class="log-emotion">
@@ -133,11 +139,29 @@
                                                 <td class="log-probability">
                                                     <div class="probability-bar">
                                                         <div class="probability-fill"></div>
-                                                        <span class="probability-text">{{ "%.1f"|format(log.prob * 100) if log.prob else '0.0' }}%</span>
+                                                        <span class="probability-text">
+                                                            {% if log.prob %}
+                                                                {{ "%.1f"|format(log.prob * 100) }}%
+                                                            {% else %}
+                                                                0.0%
+                                                            {% endif %}
+                                                        </span>
                                                     </div>
                                                 </td>
-                                                <td class="log-microindex">{{ "%.3f"|format(log.micro_index) if log.micro_index else '0.000' }}</td>
-                                                <td class="log-blinks">{{ log.blink_count if log.blink_count else '0' }}</td>
+                                                <td class="log-microindex">
+                                                    {% if log.micro_index %}
+                                                        {{ "%.3f"|format(log.micro_index) }}
+                                                    {% else %}
+                                                        0.000
+                                                    {% endif %}
+                                                </td>
+                                                <td class="log-blinks">
+                                                    {% if log.blink_count %}
+                                                        {{ log.blink_count }}
+                                                    {% else %}
+                                                        0
+                                                    {% endif %}
+                                                </td>
                                             </tr>
                                             {% endfor %}
                                         {% else %}
@@ -154,6 +178,10 @@
                                     <i class="fas fa-sync-alt"></i>
                                     Atualizar Logs
                                 </button>
+                                <button class="btn btn-outline" id="reload-models">
+                                    <i class="fas fa-redo"></i>
+                                    Recarregar Modelos
+                                </button>
                                 <button class="btn btn-outline" id="view-all-logs">
                                     <i class="fas fa-list"></i>
                                     Ver Todos
@@ -165,6 +193,8 @@
             </section>
 
             <aside class="analytics-sidebar">
+                <!-- Current Emotion Card will be inserted here by JavaScript -->
+                
                 <div class="metrics-card">
                     <h3><i class="fas fa-chart-line"></i> Métricas do Sistema</h3>
                     <div class="metrics-grid">
@@ -180,7 +210,7 @@
                         
                         <div class="metric-item">
                             <div class="metric-icon">
-                                <i class="fas fa-expressions"></i>
+                                <i class="fas fa-smile"></i>
                             </div>
                             <div class="metric-info">
                                 <span class="metric-label">Detecção Emoções</span>
@@ -224,7 +254,13 @@
                         </div>
                         <div class="stat-item">
                             <span class="stat-label">Probabilidade Média:</span>
-                            <span class="stat-value">{{ "%.1f"|format(stats.avg_probability * 100) }}%</span>
+                            <span class="stat-value">
+                                {% if stats.avg_probability %}
+                                    {{ "%.1f"|format(stats.avg_probability * 100) }}%
+                                {% else %}
+                                    0.0%
+                                {% endif %}
+                            </span>
                         </div>
                         <div class="stat-item">
                             <span class="stat-label">Usuários Únicos:</span>
@@ -339,6 +375,20 @@
         </footer>
     </div>
 
-    <script src="{{ url_for('static', filename='script.js') }}"></script>
+    <script>
+        // Script para definir a largura das barras de probabilidade após o carregamento
+        document.addEventListener('DOMContentLoaded', function() {
+            const logRows = document.querySelectorAll('.log-row');
+            logRows.forEach(row => {
+                const probValue = row.getAttribute('data-prob');
+                const fillElement = row.querySelector('.probability-fill');
+                if (fillElement && probValue) {
+                    fillElement.style.width = probValue + '%';
+                }
+            });
+        });
+    </script>
+
+    <script src="{{ url_for('static', filename='script.js') }}?v=1.0"></script>
 </body>
 </html>

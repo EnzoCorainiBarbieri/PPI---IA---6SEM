@@ -38,8 +38,14 @@ class RealtimeProcessor:
         
         self.top_emotion = self._simple_emotion_detection
         
-        self.start_camera()
+        self.current_emotion = {
+            'emotion': 'neutral',
+            'probability': 0.5,
+            'method': 'none',
+            'timestamp': datetime.now().isoformat()
+        }
         
+        self.start_camera()
         self.load_models_async()
         
     def start_camera(self):
@@ -60,14 +66,12 @@ class RealtimeProcessor:
             return False
 
     def _simple_emotion_detection(self, face_roi):
-        """Detecção simples de emoções baseada em características faciais"""
         try:
             height, width = face_roi.shape
             if height == 0 or width == 0:
                 return "neutral", 0.5, "simple"
             
             brightness = np.mean(face_roi)
-            
             contrast = np.std(face_roi)
             
             if brightness > 150 and contrast > 50:
@@ -85,12 +89,10 @@ class RealtimeProcessor:
             return "neutral", 0.5, "error"
 
     def load_models_async(self):
-        """Carrega modelos em uma thread separada para não travar"""
         if self.models_loading:
             return
             
         self.models_loading = True
-        print("Iniciando carregamento de modelos em background...")
         
         def load_models():
             try:
@@ -100,36 +102,77 @@ class RealtimeProcessor:
                 
             except Exception as e:
                 self.models_loaded = False
+            finally:
+                self.models_loading = False
         
         thread = threading.Thread(target=load_models)
         thread.daemon = True
         thread.start()
 
     def _load_id_model(self):
-        """Carrega apenas o modelo de ID atualizado"""
         try:
-            id_model_path = Path("models/id_lbph.xml")
-            if id_model_path.exists():
-                print("Carregando modelo de ID...")
-                recognizer = cv2.face.LBPHFaceRecognizer_create()
-                recognizer.read(str(id_model_path))
-                self.id_model = recognizer
-                
-                names_path = Path("models/id_lbph.names.txt")
-                if names_path.exists():
-                    with open(names_path, 'r', encoding='utf-8') as f:
-                        for line in f:
-                            if line.strip():
-                                parts = line.split("\t", 1)
-                                if len(parts) == 2:
-                                    self.id_names[int(parts[0])] = parts[1].strip()
-                    print(f"Nomes carregados: {list(self.id_names.values())}")
-                    
+            possible_paths = [
+                Path("models/id_lbph.xml"),
+                Path("id_lbph.xml"),
+                Path(r"C:\Users\vitor\Downloads\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\models\id_lbph.xml")
+            ]
+            
+            model_path = None
+            for path in possible_paths:
+                if path.exists():
+                    model_path = path
+                    break
+            
+            if model_path is None:
+                self.id_model = None
+                return
+
+            recognizer = cv2.face.LBPHFaceRecognizer_create()
+            recognizer.read(str(model_path))
+            self.id_model = recognizer
+            
+            self._load_id_names()
+            
         except Exception as e:
-            print(f"Erro ao carregar modelo ID: {e}")
+            self.id_model = None
+
+    def _load_id_names(self):
+        try:
+            possible_name_paths = [
+                Path("models/id_lbph.names.txt"),
+                Path("id_lbph.names.txt"),
+                Path(r"C:\Users\vitor\Downloads\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\models\id_lbph.names.txt")
+            ]
+            
+            names_path = None
+            for path in possible_name_paths:
+                if path.exists():
+                    names_path = path
+                    break
+            
+            if names_path is None:
+                self.id_names = {}
+                return
+
+            self.id_names = {}
+            with open(names_path, 'r', encoding='utf-8') as f:
+                for line_num, line in enumerate(f, 1):
+                    line = line.strip()
+                    if line:
+                        parts = line.split("\t", 1)
+                        if len(parts) == 2:
+                            try:
+                                id_num = int(parts[0])
+                                name = parts[1].strip()
+                                self.id_names[id_num] = name
+                            except ValueError:
+                                print(f"ID inválido na linha {line_num}: {parts[0]}")
+            
+            
+        except Exception as e:
+            self.id_names = {}
 
     def _import_realtime_functions(self):
-        """Importa funções básicas sem TensorFlow"""
         try:
             import realtime_all_in_one as rt
             
@@ -155,15 +198,17 @@ class RealtimeProcessor:
             else:
                 print("Usando função de emoção simplificada")
             
-            
         except Exception as e:
             self._setup_fallback_functions()
 
     def _setup_fallback_functions(self):
         def fallback_detect_face(gray):
-            face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
-            faces = face_cascade.detectMultiScale(gray, 1.1, 4)
-            return faces[0] if len(faces) > 0 else None
+            try:
+                face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+                faces = face_cascade.detectMultiScale(gray, 1.1, 4, minSize=(100, 100))
+                return faces[0] if len(faces) > 0 else None
+            except:
+                return None
         
         def fallback_put_txt(img, s, org, col=(255,255,255), scale=0.7, th=2):
             x, y = org
@@ -189,7 +234,6 @@ class RealtimeProcessor:
             self.thread = threading.Thread(target=self._process_frames)
             self.thread.daemon = True
             self.thread.start()
-            
             return True
             
         except Exception as e:
@@ -213,6 +257,29 @@ class RealtimeProcessor:
             except Exception as e:
                 time.sleep(0.1)
 
+    def _preprocess_face(self, face_roi):
+        try:
+            # Garantir que a ROI não está vazia
+            if face_roi.size == 0:
+                return None
+                
+            # Redimensionar para tamanho padrão
+            face_resized = cv2.resize(face_roi, (100, 100), interpolation=cv2.INTER_AREA)
+            
+            # Equalização de histograma para melhorar contraste
+            face_equalized = cv2.equalizeHist(face_resized)
+            
+            # Filtro Gaussiano para reduzir ruído
+            face_filtered = cv2.GaussianBlur(face_equalized, (3, 3), 0)
+            
+            # Normalização
+            face_normalized = cv2.normalize(face_filtered, None, 0, 255, cv2.NORM_MINMAX)
+            
+            return face_normalized
+            
+        except Exception as e:
+            return None
+
     def _process_frame_simple(self, frame, frame_count):
         try:
             disp = frame.copy()
@@ -222,7 +289,10 @@ class RealtimeProcessor:
             
             emo_lbl, emo_p, emo_back = "neutral", 0.5, "none"
             name_txt = "desconhecido"
+            confidence = 0.0
             ear = le = re = None
+            
+            self.micro_idx = frame_count / 100.0
             
             if face is not None:
                 x, y, w, h = face
@@ -232,26 +302,63 @@ class RealtimeProcessor:
                     face_roi = gray[y:y+h, x:x+w]
                     emo_lbl, emo_p, emo_back = self.top_emotion(face_roi)
                     
+                    self.current_emotion = {
+                        'emotion': emo_lbl,
+                        'probability': float(emo_p),
+                        'method': emo_back,
+                        'timestamp': datetime.now().isoformat()
+                    }
+                    
                     if frame_count % 30 == 0:
                         save_emotion_log(emo_lbl, emo_p, name_txt, self.micro_idx, self.blink_count)
                         
                 except Exception as e:
                     emo_lbl, emo_p, emo_back = "neutral", 0.5, "error"
+                    self.current_emotion = {
+                        'emotion': 'neutral',
+                        'probability': 0.5,
+                        'method': 'error',
+                        'timestamp': datetime.now().isoformat()
+                    }
                 
+                # RECONHECIMENTO FACIAL MELHORADO
                 if self.id_model is not None:
                     try:
                         face_roi = gray[y:y+h, x:x+w]
-                        face_resized = cv2.resize(face_roi, (160, 160), interpolation=cv2.INTER_AREA)
                         
-                        pid, conf = self.id_model.predict(face_resized)
+                        # Pré-processamento avançado
+                        processed_face = self._preprocess_face(face_roi)
                         
-                        if conf < 80 and pid in self.id_names:  
-                            name_txt = f"{self.id_names[pid]} (conf={conf:.1f})"
-                        else:
-                            name_txt = f"desconhecido (conf={conf:.1f})"
+                        if processed_face is not None:
+                            pid, conf = self.id_model.predict(processed_face)
+                            confidence = conf
+                                                        
+                            threshold_high_confidence = 60   
+                            threshold_medium_confidence = 80 
+                            threshold_low_confidence = 100   
                             
+                            if conf < threshold_high_confidence:
+                                if pid in self.id_names:
+                                    name_txt = f"{self.id_names[pid]} ({conf:.1f})"
+                                else:
+                                    name_txt = f"ID{pid} ({conf:.1f})"
+                                    
+                            elif conf < threshold_medium_confidence:
+                                if pid in self.id_names:
+                                    name_txt = f"{self.id_names[pid]} ({conf:.1f})"
+                                else:
+                                    name_txt = f"desconhecido ({conf:.1f})"
+                                    
+                            elif conf < threshold_low_confidence:
+                                if pid in self.id_names:
+                                    name_txt = f"{self.id_names[pid]} ({conf:.1f})"
+                                else:
+                                    name_txt = f"desconhecido ({conf:.1f})"
+                            else:
+                                name_txt = f"desconhecido ({conf:.1f})"
+                                
                     except Exception as e:
-                        name_txt = "erro_id"
+                        name_txt = "erro_reconhecimento"
                 
                 if self.fm is not None:
                     try:
@@ -278,6 +385,7 @@ class RealtimeProcessor:
                     except Exception as e:
                         pass
             
+            # Atualiza o display
             self.put_txt(disp, f"ID: {name_txt}", (12, 28), (0, 255, 255))
             self.put_txt(disp, f"Emocao: {emo_lbl} ({emo_p:.2f})", (12, 48), (0, 200, 255))
             
@@ -285,8 +393,17 @@ class RealtimeProcessor:
                 ear_display = self.ear_ema if self.ear_ema is not None else ear
                 self.put_txt(disp, f"EAR: {ear_display:.3f}  Blinks: {self.blink_count}", (12, 68))
             
-            model_status = "MODELOS CARREGANDO..." if not self.models_loaded else "SISTEMA ATIVO"
-            status_color = (0, 200, 255) if not self.models_loaded else (0, 255, 0)
+            # Status do sistema
+            if not self.models_loaded:
+                model_status = "MODELOS CARREGANDO..."
+                status_color = (0, 200, 255)
+            elif self.id_model is None:
+                model_status = "MODELO ID NAO CARREGADO"
+                status_color = (0, 100, 255)
+            else:
+                model_status = f"SISTEMA ATIVO - {len(self.id_names)} PESSOAS"
+                status_color = (0, 255, 0)
+                
             self.put_txt(disp, model_status, (12, 88), status_color, 0.6, 1)
             
             return disp
@@ -330,7 +447,7 @@ class RealtimeProcessor:
 
 def save_emotion_log(emotion, probability, user_id="desconhecido", micro_index=0.0, blink_count=0):
     try:
-        log_path = Path(r"C:\Users\vitor\Downloads\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\logs\emotion_log.csv")
+        log_path = Path("logs/emotion_log.csv")
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_data = {
             'timestamp': datetime.now().isoformat(),
@@ -347,14 +464,13 @@ def save_emotion_log(emotion, probability, user_id="desconhecido", micro_index=0
         else:
             df.to_csv(log_path, index=False)
             
-        print(f"Log salvo: {emotion} ({probability:.2f})")
         
     except Exception as e:
         print(f"Erro ao salvar log: {e}")
 
 def load_emotion_logs():
     try:
-        log_path = Path(r"C:\Users\vitor\Downloads\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\Projeto_Pratico_Integrador_IA_6sem-melhorias_micro\logs\emotion_log.csv")
+        log_path = Path("logs/emotion_log.csv")
         if log_path.exists():
             df = pd.read_csv(log_path)
             df['timestamp'] = pd.to_datetime(df['timestamp'], format='ISO8601', errors='coerce')
@@ -387,7 +503,6 @@ def get_emotion_stats():
         }
         return stats
     except Exception as e:
-        print(f"Erro ao calcular estatísticas: {e}")
         return {}
 
 processor = RealtimeProcessor()
@@ -434,6 +549,83 @@ def get_recent_logs():
     if logs:
         logs = sorted(logs, key=lambda x: x.get('timestamp', ''), reverse=True)[:20]
     return jsonify(logs)
+
+@app.route('/api/current_metrics')
+def get_current_metrics():
+    try:
+        metrics = {
+            'blink_count': processor.blink_count,
+            'micro_index': processor.micro_idx,
+            'ear_value': processor.ear_ema if processor.ear_ema else 0.0,
+            'models_loaded': processor.models_loaded,
+            'models_loading': processor.models_loading,
+            'system_active': processor.running
+        }
+        return jsonify(metrics)
+    except Exception as e:
+        return jsonify({'error': str(e)})
+
+@app.route('/api/live_emotion')
+def get_live_emotion():
+    try:
+        current_emotion = getattr(processor, 'current_emotion', {
+            'emotion': 'neutral', 
+            'probability': 0.5,
+            'method': 'none',
+            'timestamp': datetime.now().isoformat()
+        })
+        return jsonify(current_emotion)
+    except Exception as e:
+        return jsonify({
+            'emotion': 'neutral', 
+            'probability': 0.5, 
+            'method': 'error',
+            'timestamp': datetime.now().isoformat()
+        })
+
+@app.route('/api/system_status')
+def get_system_status():
+    try:
+        status = {
+            'camera_active': processor.cap.isOpened() if processor.cap else False,
+            'processing_active': processor.running,
+            'models_loaded': processor.models_loaded,
+            'models_loading': processor.models_loading,
+            'frame_rate': 30,
+            'resolution': '1280x720',
+            'timestamp': datetime.now().isoformat()
+        }
+        return jsonify(status)
+    except Exception as e:
+        return jsonify({'error': str(e)})
+
+@app.route('/api/model_status')
+def get_model_status():
+    try:
+        status = {
+            'models_loaded': processor.models_loaded,
+            'models_loading': processor.models_loading,
+            'id_model_loaded': processor.id_model is not None,
+            'registered_users': len(processor.id_names),
+            'registered_names': list(processor.id_names.values()),
+            'facemark_loaded': processor.fm is not None,
+            'blink_detector_loaded': processor.fsm is not None
+        }
+        return jsonify(status)
+    except Exception as e:
+        return jsonify({'error': str(e)})
+
+@app.route('/api/reload_models')
+def reload_models():
+    try:
+        processor.models_loaded = False
+        processor.models_loading = False
+        processor.id_model = None
+        processor.id_names = {}
+        processor.load_models_async()
+        return jsonify({'status': 'success', 'message': 'Recarregando modelos...'})
+    except Exception as e:
+        return jsonify({'status': 'error', 'message': str(e)})
 
 import atexit
 @atexit.register

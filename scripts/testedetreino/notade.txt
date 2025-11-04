@@ -1,0 +1,12 @@
+Treinar cada microexpressão (recomendo --samples 200 para começar):
+python micro_brow_raise.py train --samples 200
+python micro_brow_frown.py train --samples 200
+python micro_lip_press.py  train --samples 200
+
+Rodar cada um separadamente (opcional):
+python micro_brow_raise.py run --display_width 1280
+python micro_brow_frown.py run --display_width 1280
+python micro_lip_press.py  run --display_width 1280
+
+Rodar tudo em um lugar só (o seu “.py final”):
+python micro_multi_run.py --display_width 1280 --beep --threshold 0.6
